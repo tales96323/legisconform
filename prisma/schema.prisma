@@ -1,0 +1,228 @@
+// LegisConform — schema inicial (MVP)
+// Alinhado ao Modelo Conceitual do DRS (Seção 6.1), começando pelos núcleos:
+// IAM/RBAC, Organização/Unidade, Legislação/Obrigação e Portal Jurídico (Consultas).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Papéis (RBAC) — espelham os perfis de usuário do DRS (Seção 2.3)
+// ---------------------------------------------------------------------------
+enum Papel {
+  ADMIN // Administrador do Sistema
+  JURIDICO // Advogado / Consultor Jurídico
+  ANALISTA // Analista de Conformidade
+  GESTOR // Gestor de Meio Ambiente / SST
+  AUDITOR // Auditor Interno
+  CLIENTE // Usuário do cliente (portal de comprovação de documentos)
+}
+
+enum Porte {
+  MEI
+  PEQUENO
+  MEDIO
+  GRANDE
+}
+
+enum Esfera {
+  FEDERAL
+  ESTADUAL
+  MUNICIPAL
+}
+
+enum StatusNorma {
+  VIGENTE
+  ALTERADA
+  REVOGADA
+}
+
+enum Periodicidade {
+  CONTINUA
+  UNICA
+  DIARIA
+  MENSAL
+  TRIMESTRAL
+  SEMESTRAL
+  ANUAL
+}
+
+enum Criticidade {
+  BAIXA
+  MEDIA
+  ALTA
+  CRITICA
+}
+
+enum StatusConsulta {
+  ABERTA
+  EM_ANALISE
+  RESPONDIDA
+  ENCERRADA
+}
+
+enum TipoAtualizacao {
+  NOVA_PUBLICACAO
+  ALTERACAO
+  REVOGACAO
+  INFORMATIVA
+}
+
+// ---------------------------------------------------------------------------
+// Organização e Unidades (tenant)
+// ---------------------------------------------------------------------------
+model Organizacao {
+  id          String     @id @default(cuid())
+  razaoSocial String
+  cnpj        String     @unique
+  segmento    String?
+  porte       Porte      @default(MEDIO)
+  criadoEm    DateTime   @default(now())
+  usuarios    Usuario[]
+  unidades    Unidade[]
+  consultas   Consulta[]
+}
+
+model Unidade {
+  id             String      @id @default(cuid())
+  organizacao    Organizacao @relation(fields: [organizacaoId], references: [id], onDelete: Cascade)
+  organizacaoId  String
+  nome           String
+  uf             String
+  municipio      String
+  cnaePrincipal  String?
+  ativo          Boolean     @default(true)
+  consultas      Consulta[]
+}
+
+// ---------------------------------------------------------------------------
+// Usuário + sessão de autenticação
+// ---------------------------------------------------------------------------
+model Usuario {
+  id             String       @id @default(cuid())
+  organizacao    Organizacao? @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
+  organizacaoId  String?
+  nome           String
+  email          String       @unique
+  senhaHash      String
+  papel          Papel        @default(CLIENTE)
+  ativo          Boolean      @default(true)
+  ultimoAcesso   DateTime?
+  criadoEm       DateTime     @default(now())
+
+  consultasFeitas      Consulta[]   @relation("ConsultaAutor")
+  consultasRespondidas Consulta[]   @relation("ConsultaConsultor")
+  respostas            Resposta[]
+  obrigacoesCuradas    Obrigacao[]  @relation("ObrigacaoCurador")
+}
+
+// ---------------------------------------------------------------------------
+// Legislação e Obrigações
+// ---------------------------------------------------------------------------
+model Legislacao {
+  id           String      @id @default(cuid())
+  tipoNormativo String     // Lei, Decreto, Portaria, Resolução, IN, NR...
+  numero       String
+  ementa       String
+  esfera       Esfera      @default(FEDERAL)
+  uf           String?
+  municipio    String?
+  orgaoEmissor String?
+  urnLexml     String?     @unique // identificador LexML quando disponível
+  urlOficial   String?
+  textoIntegral String?    @db.Text
+  dataPublicacao DateTime?
+  status       StatusNorma @default(VIGENTE)
+  temas        String[]
+  palavrasChave String[]
+  atualizadoEm DateTime    @default(now()) @updatedAt
+
+  obrigacoes   Obrigacao[]
+  atualizacoes Atualizacao[]
+
+  @@index([tipoNormativo, numero])
+}
+
+model Obrigacao {
+  id                   String        @id @default(cuid())
+  legislacao           Legislacao    @relation(fields: [legislacaoId], references: [id], onDelete: Cascade)
+  legislacaoId         String
+  artigoDispositivo    String?
+  textoLegal           String        @db.Text
+  traducaoAcessivel    String?       @db.Text // "o que isso significa na prática"
+  roteiroImplementacao String?       @db.Text
+  evidenciasRecomendadas String[]
+  periodicidade        Periodicidade @default(CONTINUA)
+  criticidade          Criticidade   @default(MEDIA)
+  temas                String[]
+  publicada            Boolean       @default(false) // curadoria do jurídico aprovou?
+  curador              Usuario?      @relation("ObrigacaoCurador", fields: [curadorId], references: [id], onDelete: SetNull)
+  curadorId            String?
+  criadoEm             DateTime      @default(now())
+  atualizadoEm         DateTime      @default(now()) @updatedAt
+
+  consultas            Consulta[]
+}
+
+model Atualizacao {
+  id            String          @id @default(cuid())
+  legislacao    Legislacao?     @relation(fields: [legislacaoId], references: [id], onDelete: SetNull)
+  legislacaoId  String?
+  fonte         String          // DOU, QueridoDiario, LexML...
+  tipo          TipoAtualizacao @default(NOVA_PUBLICACAO)
+  titulo        String
+  resumo        String          @db.Text
+  urlOrigem     String?
+  dataPublicacao DateTime?
+  curada        Boolean         @default(false)
+  processadaEm  DateTime        @default(now())
+
+  @@index([fonte, dataPublicacao])
+}
+
+// ---------------------------------------------------------------------------
+// Portal Jurídico — Consultas (perguntas) e Respostas
+// Cliente/Analista pergunta "o que devo cumprir"; Jurídico responde.
+// ---------------------------------------------------------------------------
+model Consulta {
+  id             String         @id @default(cuid())
+  organizacao    Organizacao?   @relation(fields: [organizacaoId], references: [id], onDelete: SetNull)
+  organizacaoId  String?
+  unidade        Unidade?       @relation(fields: [unidadeId], references: [id], onDelete: SetNull)
+  unidadeId      String?
+  obrigacao      Obrigacao?     @relation(fields: [obrigacaoId], references: [id], onDelete: SetNull)
+  obrigacaoId    String?
+
+  autor          Usuario        @relation("ConsultaAutor", fields: [autorId], references: [id])
+  autorId        String
+  consultor      Usuario?       @relation("ConsultaConsultor", fields: [consultorId], references: [id], onDelete: SetNull)
+  consultorId    String?
+
+  titulo         String
+  pergunta       String         @db.Text
+  tema           String?
+  status         StatusConsulta @default(ABERTA)
+  criticidade    Criticidade    @default(MEDIA)
+  criadaEm       DateTime       @default(now())
+  atualizadaEm   DateTime       @default(now()) @updatedAt
+
+  respostas      Resposta[]
+
+  @@index([status])
+}
+
+model Resposta {
+  id          String   @id @default(cuid())
+  consulta    Consulta @relation(fields: [consultaId], references: [id], onDelete: Cascade)
+  consultaId  String
+  autor       Usuario  @relation(fields: [autorId], references: [id])
+  autorId     String
+  conteudo    String   @db.Text
+  interna     Boolean  @default(false) // nota interna do jurídico, não visível ao cliente
+  criadaEm    DateTime @default(now())
+}
